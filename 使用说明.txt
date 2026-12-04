@@ -1,0 +1,48 @@
+══════════════════════════════════════════════════
+  情绪放映室 CINEMOOD · 中文电影评论情感分析系统
+  使 用 说 明(全量版,含 BERT)
+══════════════════════════════════════════════════
+
+【这是什么】
+基于深度学习的中文评论情感分析系统(Bi-LSTM / Attention / BERT)。
+输入任意中文评论,自动判断情感,注意力模型还能高亮"模型在看哪些词"。
+
+【运行前提】(只需满足一次)
+1. 电脑已安装 Python 3.10 ~ 3.13(不要装 3.14+,transformers/torch 无对应版本)
+   - 没装去 https://www.python.org/downloads/windows/ 下载,勾选 "Add Python to PATH"
+2. 能联网(首次安装依赖约需下载 900MB,含 BERT 运行库)
+
+【使用步骤】
+1. 双击 install.bat  —— 首次运行,自动装环境(10~25 分钟,只做一次)
+2. 双击 run.bat     —— 以后每次都用它,浏览器自动打开 http://localhost:8501
+3. 关闭黑色命令行窗口即停止服务
+
+【内置 9 个模型】
+二分类模式(5 个):
+  · bilstm_lr5e-4_do0.3_pretune    经典最佳(Bi-LSTM+腾讯词向量微调)
+  · attn_lr1e-4_do0.3_pretune      注意力版(可看关键词高亮,演示推荐)
+  · mixdom_bilstm_lr5e-4_do0.3_pretune  混域强化版(酒店+电影混训,跨题材最稳的轻量模型)
+  · bert_roberta_wwm               BERT(同经典数据,精度更高)
+  · bert_roberta_wwm_mixdom        BERT 混域版(全场最强,跨域准确率 89.3%)
+五级分类模式(4 个):
+  · 5c_bilstm_pretune_h256         五级经典最佳(5 万数据)
+  · 5c_attn_pretune                五级注意力版(高亮演示)
+  · 5c300k_bilstm_pretune_h256     五级 30 万数据版(更准)
+  · bert_roberta_wwm_5c            五级 BERT(最强,52~55%)
+
+【性能提示】
+· Bi-LSTM 系模型:任何电脑都秒出结果
+· BERT 模型:有 NVIDIA 显卡的电脑较快;纯 CPU 电脑单条约需 3~8 秒,批量更多,
+  演示时建议先用 Bi-LSTM 系,需要展示精度时再切 BERT
+
+【常见问题】
+Q: 双击 install.bat 提示"未检测到 Python"?
+A: Python 没装或没加入 PATH,重装并勾选 "Add Python to PATH"。
+Q: install.bat 中途失败?多为网络问题,重新双击再试(已装部分自动跳过)。
+Q: 启动后浏览器没自动打开?手动访问 http://localhost:8501。
+Q: 想在别的电脑上运行?把整个文件夹(或 zip)拷过去,重复【使用步骤】即可;
+   .venv 文件夹与本机绑定,拷贝时可以不带。
+
+【模型信息】
+训练与评测全部真实可复现:30000 条全新影评外部基准上,二分类跨域最高 89.3%
+(混域 BERT),五级精确命中最高 53.0%(BERT);完整实验记录见"实验仪表盘"页。

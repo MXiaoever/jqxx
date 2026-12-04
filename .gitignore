@@ -1,0 +1,31 @@
+# ================= 虚拟环境（用 requirements 重建，不入库） =================
+.venv/
+venv/
+env/
+ENV/
+
+# ================= 运行缓存与临时文件 =================
+.home/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+*.tmp
+*.log
+.cache/
+
+# ================= 大模型权重（从 HuggingFace 下载，见 README） =================
+# 保留 config/tokenizer/vocab 等小文件，仅排除权重二进制
+models/bert-base/pytorch_model.bin
+models/bert-base/.cache/
+*.safetensors
+
+# ================= 训练产物（权重体积大，整体排除） =================
+outputs/
+
+# ================= 系统与编辑器杂项 =================
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
