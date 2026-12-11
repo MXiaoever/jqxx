@@ -17,6 +17,8 @@ Editorial Intelligence 视觉系统（增强版）：
 import json
 import os
 import sys
+import io
+import re
 import random
 import datetime
 
@@ -1059,7 +1061,7 @@ def _reset_appearance():
 
 def appearance_panel(theme_id: str, mode: str):
     """外观设置弹层：明暗、主题、自由取色、排版质感、动效与交互开关。"""
-    with st.popover("🎨 外观", use_container_width=False):
+    with st.popover("🎨 外观", width="content"):
         # ---- 明暗模式 ----
         st.caption("明暗模式")
         m1, m2 = st.columns(2)
@@ -1403,11 +1405,11 @@ def _invalidate_result():
 
 
 def _has_valid_tokens(text: str) -> bool:
-    """空/纯符号输入防呆：经统一 tokenize 后无有效词则不进模型。"""
+    """空/纯符号/纯数字/纯字母输入防呆：分词后没有含汉字的词，就不进模型。"""
     try:
         from preprocess import tokenize
 
-        return len(tokenize(text)) > 0
+        return any(re.search(r"[一-鿿]", str(t)) for t in tokenize(text))
     except Exception:  # noqa: BLE001
         return True
 
@@ -1458,7 +1460,11 @@ def _rank_and_annotate(runs: list, df, five: bool):
     """下拉排序与显示名：按指标降序，加推荐/耗时/基线标注（提交值仍是原始 run 名）。"""
     metric, emb = {}, {}
     if df is not None and len(df):
-        mcol = "test_macro_f1" if five else "test_f1"
+        if five:
+            mcol = "test_macro_f1"
+        else:
+            # 优先按外部电影评论成绩排序，缺该列则退回同域 test_f1
+            mcol = "ext_movie_f1" if "ext_movie_f1" in df.columns else "test_f1"
         if mcol in df.columns:
             metric = dict(zip(df["run_name"].astype(str), df[mcol]))
         if "embedding" in df.columns:
@@ -1469,8 +1475,6 @@ def _rank_and_annotate(runs: list, df, five: bool):
     for i, run in enumerate(ranked):
         label = f"★ 推荐 · {run}" if (i == 0 and metric and metric.get(run) is not None) else run
         is_bert = emb.get(run) == "bert" or "bert" in run.lower()
-        if is_bert:
-            label += "(首次加载约10秒)"
         if five:
             is_baseline = not is_bert and not run.startswith("5c300k")
         elif run in emb:
@@ -1497,22 +1501,38 @@ def render_model_info(run_name: str, five: bool):
     """模型信息卡：类型、规模、速度与测试指标（切换时淡入）。"""
     kind, scale, speed = _model_kind(run_name)
     df = load_summary_csv_5class() if five else load_summary_csv()
-    acc_txt, f1_txt = "—", "—"
+    acc_txt, f1_txt, movie_txt = "—", "—", "—"
     if df is not None and len(df):
         row = df[df["run_name"].astype(str) == run_name]
         if len(row):
-            acc_txt = f"{float(row.iloc[0]['test_acc']):.2%}"
+            r0 = row.iloc[0]
+            acc_txt = f"{float(r0['test_acc']):.2%}"
             f1col = "test_macro_f1" if five and "test_macro_f1" in df.columns else "test_f1"
             if f1col in df.columns:
-                f1_txt = f"{float(row.iloc[0][f1col]):.4f}"
+                f1_txt = f"{float(r0[f1col]):.4f}"
+            # 二元模型：外部电影评论 F1（缺该列或空值时显示 —）
+            if not five and "ext_movie_f1" in df.columns:
+                mv = r0.get("ext_movie_f1")
+                if pd.notna(mv) and str(mv).strip() != "":
+                    movie_txt = f"{float(mv):.2%}"
+    if five:
+        rows_html = (
+            f'<div class="mi-row"><span>测试准确率</span><b>{acc_txt}</b></div>'
+            f'<div class="mi-row"><span>测试 macro-F1</span><b>{f1_txt}</b></div>'
+        )
+    else:
+        rows_html = (
+            f'<div class="mi-row"><span>同域测试准确率</span><b>{acc_txt}</b></div>'
+            f'<div class="mi-row"><span>同域测试 F1</span><b>{f1_txt}</b></div>'
+            f'<div class="mi-row"><span>电影评论 F1</span><b>{movie_txt}</b></div>'
+        )
     st.markdown(
         '<div class="model-info">'
         f'<div class="mi-row"><span>模型类型</span><b>{kind}</b></div>'
         f'<div class="mi-row"><span>规模</span><b>{scale}</b></div>'
         f'<div class="mi-row"><span>推理速度</span><b>{speed}</b></div>'
-        f'<div class="mi-row"><span>测试准确率</span><b>{acc_txt}</b></div>'
-        f'<div class="mi-row"><span>测试 F1</span><b>{f1_txt}</b></div>'
-        "</div>",
+        + rows_html
+        + "</div>",
         unsafe_allow_html=True,
     )
 
@@ -1581,7 +1601,7 @@ body{margin:0;text-align:center;background:transparent;font-family:"Microsoft Ya
 svg{display:block;width:100%;}
 </style></head><body>
 <div class="g">
-<svg viewBox="0 0 220 130">
+<svg viewBox="0 0 220 158">
   <path d="M24 110 A86 86 0 0 1 196 110" fill="none" stroke="__COLOR__" stroke-opacity=".13" stroke-width="14"/>
   <path id="arc" d="M24 110 A86 86 0 0 1 196 110" fill="none" stroke="__COLOR__"
         stroke-width="14" stroke-linecap="round" stroke-dasharray="270.18" stroke-dashoffset="270.18"/>
@@ -1609,13 +1629,14 @@ requestAnimationFrame(frame);
 </body></html>"""
 
 
-def gauge_chart(confidence: float, color: str, height: int = 188):
+def gauge_chart(confidence: float, color: str, height: int = 216):
     """半环形情感仪表盘：弹性指针 + 数字滚动（颜色经参数传入 iframe）。"""
     import streamlit.components.v1 as components
 
+    # 传完整精度（repr），只由页面脚本 toFixed(1) 取整一次，避免 Python/JS 两次取整不一致
     html = (GAUGE_HTML
             .replace("__COLOR__", color)
-            .replace("__VALUE__", f"{float(confidence):.4f}"))
+            .replace("__VALUE__", repr(float(confidence))))
     components.html(html, height=height)
 
 
@@ -1648,6 +1669,7 @@ def ding_sound():
 COPY_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><style>
 .cb{width:100%;min-height:40px;border-radius:10px;border:1px solid rgba(0,0,0,.18);
  background:#fff;color:#333;font-size:12.5px;font-weight:600;cursor:pointer;
+ font-family:"Segoe UI Emoji","Microsoft YaHei UI",sans-serif;
  transition:all .16s ease;}
 .cb:hover{border-color:__COLOR__;color:__COLOR__;background:__COLOR__14;}
 </style></head><body>
@@ -2005,18 +2027,26 @@ def page_dashboard(theme_id: str):
 
     # ---- 顶部指标 Bento ----
     if df is not None and len(df):
-        best = df.loc[df["test_f1"].idxmax()]
+        # 最佳模型按外部电影评论 F1 选取（idxmax 自动跳过空值），缺该列则退回同域 test_f1
+        if "ext_movie_f1" in df.columns and df["ext_movie_f1"].notna().any():
+            best = df.loc[df["ext_movie_f1"].idxmax()]
+            movie_f1_txt = f"{float(best['ext_movie_f1']):.4f}"
+        else:
+            best = df.loc[df["test_f1"].idxmax()]
+            movie_f1_txt = "—"
+        size_txt = (str(int(best["test_size"]))
+                    if "test_size" in df.columns and pd.notna(best.get("test_size")) else "906")
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("最佳测试 F1", f"{best['test_f1']:.4f}")
-        m2.metric("最佳测试准确率", f"{best['test_acc']:.4f}")
+        m1.metric("最佳电影评论 F1", movie_f1_txt)
+        m2.metric("同域测试准确率", f"{best['test_acc']:.4f}")
         m3.metric("对比实验组数", f"{len(df)} 组")
-        m4.metric("测试集规模", "906 条")
+        m4.metric("测试集规模", f"{size_txt} 条")
         st.markdown(
             '<div class="bento" style="margin:14px 0 10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">'
             '<span class="card-number">BEST</span><b style="color:var(--ink)">当前最佳模型</b>'
             f'<span style="color:var(--accent);font-weight:700">{best["run_name"]}</span>'
-            f'<span style="color:var(--ink-3);font-size:11.5px">P={best["test_precision"]:.4f} · '
-            f'R={best["test_recall"]:.4f} · F1={best["test_f1"]:.4f} · Acc={best["test_acc"]:.4f}</span></div>',
+            f'<span style="color:var(--ink-3);font-size:11.5px">电影F1={movie_f1_txt} · 同域P={best["test_precision"]:.4f} · '
+            f'R={best["test_recall"]:.4f} · Acc={best["test_acc"]:.4f}</span></div>',
             unsafe_allow_html=True,
         )
 
@@ -2027,18 +2057,29 @@ def page_dashboard(theme_id: str):
         if df is not None and len(df):
             show = df.copy()
             show.insert(0, "★", "")
-            show.loc[df["test_f1"].idxmax(), "★"] = "★"
+            # ★ 与顶部"当前最佳"一致：优先按外部电影评论 F1，缺列退回同域 test_f1
+            if "ext_movie_f1" in show.columns and show["ext_movie_f1"].notna().any():
+                show.loc[df["ext_movie_f1"].idxmax(), "★"] = "★"
+            else:
+                show.loc[df["test_f1"].idxmax(), "★"] = "★"
+            # 标注哪些 run 在 outputs/ 下有随包检查点（可直接在分析页选用）
+            available = set(list_model_runs())
+            show["随包可用"] = show["run_name"].map(lambda r: "✔" if r in available else "")
             st.dataframe(show, width="stretch", hide_index=True, height=420)
-            st.caption("★ 列为测试 F1 最高组；完整数据见 outputs/experiments_summary.csv")
+            st.caption("★ 列为电影评论 F1 最高组；「随包可用」指 outputs/ 下有对应检查点；完整数据见 experiments_summary.csv")
         else:
             st.warning("尚未找到 outputs/experiments_summary.csv，请先完成训练实验。")
 
     with tab_curves:
+        # 仅列二分类曲线：显式排除五级 _5c_curves.png，避免混入五级实验
         runs = sorted({p[:-len("_curves.png")] for p in os.listdir(OUT_DIR)
-                       if p.endswith("_curves.png")}) if os.path.isdir(OUT_DIR) else []
+                       if p.endswith("_curves.png") and not p.endswith("_5c_curves.png")}) \
+            if os.path.isdir(OUT_DIR) else []
+        best_run = best["run_name"] if "best" in locals() else (runs[0] if runs else None)
         if runs:
             for run in runs:
-                with st.expander(f"实验 · {run}", expanded=(run == runs[0])):
+                # 默认展开当前最佳模型那一组，而非固定第一个
+                with st.expander(f"实验 · {run}", expanded=(run == best_run)):
                     c1, c2 = st.columns(2)
                     curves = os.path.join(OUT_DIR, f"{run}_curves.png")
                     conf = os.path.join(OUT_DIR, f"{run}_confusion.png")
@@ -2072,8 +2113,14 @@ def page_dashboard(theme_id: str):
             show5.insert(0, "★", "")
             show5.loc[df5["test_macro_f1"].idxmax(), "★"] = "★"
             st.dataframe(show5, width="stretch", hide_index=True)
+            # 数据规模读 test_size 列：普通五级为 5 万条，5c300k 为 30 万条
+            if "test_size" in df5.columns:
+                sizes = sorted({int(x) for x in df5["test_size"].dropna()})
+                size_note = "、".join(f"{s/10000:g} 万条" for s in sizes)
+            else:
+                size_note = "5 万条"
             st.caption(
-                f"拓展任务：豆瓣短评 1–5 星映射五类，数据 5 万条；当前最佳：{best5['run_name']}。"
+                f"拓展任务：豆瓣短评 1–5 星映射五类，数据 {size_note}；当前最佳：{best5['run_name']}。"
                 "相邻星级语义连续，细粒度分类难度高，macro-F1 偏低属正常。"
             )
             runs5 = sorted({p[:-len("_5c_curves.png")] for p in os.listdir(OUT_DIR)
@@ -2114,7 +2161,17 @@ Bi-LSTM 输出 [B,128,256]
   → Dropout → Linear(256→2)
 ```
 
-**3. 训练设置**：CrossEntropyLoss + Adam；种子 42；早停 patience=3
+**3. BERT**（`src/models/bert.py`）
+
+```
+hfl/chinese-roberta-wwm-ext（12 层 Transformer，hidden 768，权重在 models/bert-base）
+  → 取 [ CLS ] 池化输出
+  → Dropout(0.1)
+  → Linear(768→类别数)
+```
+BERT 不输出词级注意力权重，故 BERT 模式下界面不画关键词高亮。
+
+**4. 训练设置**：CrossEntropyLoss + Adam；种子 42；早停 patience=3
 并恢复最佳权重；数据 8:1:1，词汇表仅由训练集构建（防泄漏）。
 """
         )
@@ -2138,19 +2195,30 @@ def _donut_chart(valid_df, pal: dict, is_5c: bool):
                         legend=alt.Legend(title="情感")),
         tooltip=["polarity", "数量"],
     ).properties(height=270)
-    st.altair_chart(pie, use_container_width=True)
+    st.altair_chart(pie, width="stretch")
 
 
 def _scatter_chart(valid_df, pal: dict, is_5c: bool):
     """置信度散点图（可悬停、缩放）。"""
     sc = alt.Chart(valid_df).mark_circle(size=78, opacity=.85).encode(
-        x=alt.X("序号:Q"),
+        x=alt.X("序号:Q", axis=alt.Axis(format="d", tickMinStep=1)),
         y=alt.Y("confidence:Q", scale=alt.Scale(domain=[0, 1]), title="置信度"),
         color=alt.Color("polarity:N", scale=_polarity_scale(pal, is_5c)),
         tooltip=["序号", "polarity",
                  alt.Tooltip("confidence:Q", format=".1%"), "text"],
     ).properties(height=300).interactive()
-    st.altair_chart(sc, use_container_width=True)
+    st.altair_chart(sc, width="stretch")
+
+
+def _read_csv_any(up) -> pd.DataFrame:
+    """依次尝试 UTF-8 → GBK（Excel 普通“CSV”）→ UTF-16，都失败再报中文提示。"""
+    raw = up.getvalue()
+    for enc in ("utf-8-sig", "gbk", "utf-16"):
+        try:
+            return pd.read_csv(io.BytesIO(raw), encoding=enc)
+        except UnicodeError:
+            continue
+    raise ValueError("无法识别文件编码，请在 Excel 中另存为“CSV UTF-8”后重新上传")
 
 
 def page_batch(theme_id: str):
@@ -2193,10 +2261,10 @@ def page_batch(theme_id: str):
                 '<div class="bento-hint">需包含 text 列，适合较大集合</div></div></div>',
                 unsafe_allow_html=True,
             )
-            up = st.file_uploader("上传 CSV", type=["csv"], label_visibility="collapsed")
+            up = st.file_uploader("上传 CSV(UTF-8 编码,含 text 列)", type=["csv"])
         if up is not None:
             try:
-                df = pd.read_csv(up)
+                df = _read_csv_any(up)
                 if "text" not in df.columns:
                     st.error(f"未找到 text 列，实际列：{list(df.columns)}")
                 else:
@@ -2219,45 +2287,58 @@ def page_batch(theme_id: str):
             )
             run_batch = st.button("开始批量预测  →", type="primary", width="stretch")
 
-    if run_batch and pasted.strip():
-        texts += [line.strip() for line in pasted.splitlines() if line.strip()]
+    # 粘贴内容：点“开始批量预测”时固定到 session；粘贴框被清空时一并清除。
+    # 这样改筛选/切页面后粘贴结果不会消失（上传的 CSV 文本则无需点按钮）。
+    pasted_lines = [ln.strip() for ln in pasted.splitlines() if ln.strip()]
+    if run_batch:
+        st.session_state["batch_pasted"] = pasted_lines
+    if not pasted.strip():
+        st.session_state.pop("batch_pasted", None)
+    texts += st.session_state.get("batch_pasted", [])
     if not texts:
         st.info("请上传 CSV 或粘贴评论后点击批量预测")
         page_footer()
         return
 
-    # ---- 批量推理（分块 + 进度条，逻辑不变）----
-    valid_texts = [t for t in texts if _has_valid_tokens(t)]
-    progress = st.progress(0.0, text=f"批量推理中… 共 {len(valid_texts)} 条有效评论")
-    if valid_texts:
-        labels, confs = [], []
-        CHUNK = 64
-        for i in range(0, len(valid_texts), CHUNK):
-            pl, pc = predictor.predict_batch(valid_texts[i:i + CHUNK], batch_size=CHUNK)
-            labels.extend(pl); confs.extend(pc)
-            progress.progress(min((i + CHUNK) / max(len(valid_texts), 1), 1.0),
-                              text=f"批量推理中… {min(i+CHUNK,len(valid_texts))}/{len(valid_texts)}")
-        if predictor.num_classes == 5:
-            from preprocess_5class import CLASS_NAMES
-            polarity_of = {k: v for k, v in enumerate(CLASS_NAMES)}
-        else:
-            polarity_of = {0: "负面", 1: "正面"}
-        pred_map = {t: (polarity_of.get(l, str(l)), c)
-                    for t, l, c in zip(valid_texts, labels, confs)}
-        progress.progress(1.0, text=f"批量推理完成 · {len(valid_texts)} 条")
+    # ---- 同一模型 + 同一批输入不重复推理：结果缓存 ----
+    cache_key = (predictor.run_name, tuple(texts))
+    if st.session_state.get("batch_key") == cache_key and "batch_bdf" in st.session_state:
+        bdf = st.session_state["batch_bdf"]
     else:
-        pred_map = {}
-        progress.progress(1.0, text="无有效评论可分析")
-
-    # ---- 组装含数值置信度的 DataFrame（图表与表格共用）----
-    data_rows = []
-    for seq, t in enumerate(texts, start=1):
-        if t in pred_map:
-            pol, conf = pred_map[t]
-            data_rows.append({"序号": seq, "text": t[:200], "polarity": pol, "confidence": conf})
+        # 批量推理（分块 + 进度条，仅在缓存未命中时执行）
+        valid_texts = [t for t in texts if _has_valid_tokens(t)]
+        progress = st.progress(0.0, text=f"批量推理中… 共 {len(valid_texts)} 条有效评论")
+        if valid_texts:
+            labels, confs = [], []
+            CHUNK = 64
+            for i in range(0, len(valid_texts), CHUNK):
+                pl, pc = predictor.predict_batch(valid_texts[i:i + CHUNK], batch_size=CHUNK)
+                labels.extend(pl); confs.extend(pc)
+                progress.progress(min((i + CHUNK) / max(len(valid_texts), 1), 1.0),
+                                  text=f"批量推理中… {min(i+CHUNK,len(valid_texts))}/{len(valid_texts)}")
+            if predictor.num_classes == 5:
+                from preprocess_5class import CLASS_NAMES
+                polarity_of = {k: v for k, v in enumerate(CLASS_NAMES)}
+            else:
+                polarity_of = {0: "负面", 1: "正面"}
+            pred_map = {t: (polarity_of.get(l, str(l)), c)
+                        for t, l, c in zip(valid_texts, labels, confs)}
+            progress.progress(1.0, text=f"批量推理完成 · {len(valid_texts)} 条")
         else:
-            data_rows.append({"序号": seq, "text": t[:200], "polarity": "无法判断", "confidence": None})
-    bdf = pd.DataFrame(data_rows)
+            pred_map = {}
+            progress.progress(1.0, text="无有效评论可分析")
+
+        # 组装 DataFrame：存完整文本（不截断），显示阶段再按需截断
+        data_rows = []
+        for seq, t in enumerate(texts, start=1):
+            if t in pred_map:
+                pol, conf = pred_map[t]
+                data_rows.append({"序号": seq, "text": t, "polarity": pol, "confidence": conf})
+            else:
+                data_rows.append({"序号": seq, "text": t, "polarity": "无法判断", "confidence": None})
+        bdf = pd.DataFrame(data_rows)
+        st.session_state["batch_key"] = cache_key
+        st.session_state["batch_bdf"] = bdf
     valid_df = bdf[bdf["confidence"].notna()].copy()
     is_5c = predictor.num_classes == 5
     n_invalid = len(bdf) - len(valid_df)
@@ -2311,7 +2392,9 @@ def page_batch(theme_id: str):
     filt = st.selectbox("筛选极性", opts, key="batch_filter")
     show = bdf if filt == "全部" else bdf[bdf["polarity"] == filt]
     disp = pd.DataFrame({
-        "序号": show["序号"], "评论": show["text"], "情感极性": show["polarity"],
+        "序号": show["序号"],
+        "评论": show["text"].map(lambda s: s if len(s) <= 200 else s[:200] + "…"),
+        "情感极性": show["polarity"],
         "置信度": show["confidence"].map(lambda x: "—" if pd.isna(x) else f"{x:.1%}"),
     })
     st.dataframe(disp, width="stretch", hide_index=True)
